@@ -1,0 +1,90 @@
+package com.example.SpringSecurity2.policyhistory.service;
+
+import com.example.SpringSecurity2.policy.Model.Policy;
+import com.example.SpringSecurity2.policy.repo.PolicyRepo;
+import com.example.SpringSecurity2.policyhistory.model.*;
+import com.example.SpringSecurity2.policyhistory.dto.EndorsementRequestDTO;
+import com.example.SpringSecurity2.policyhistory.repo.EndorsementRequestRepo;
+import com.example.SpringSecurity2.policyhistory.repo.PolicyHistoryRepo;
+import com.example.SpringSecurity2.user.model.User;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.transaction.Transactional;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import java.time.LocalDateTime;
+
+@Service
+@RequiredArgsConstructor
+public class EndorsementService {
+
+    private final EndorsementRequestRepo requestRepo;
+    private final PolicyRepo policyRepo;
+    private final PolicyHistoryRepo historyRepo;
+    private final ObjectMapper objectMapper;
+
+    @Transactional
+    public void createRequest(EndorsementRequestDTO dto, User currentUser) throws Exception {
+
+        EndorsementRequest req = new EndorsementRequest();
+
+        req.setPolicy(policyRepo.findById(dto.getPolicyId())
+                .orElseThrow(() -> new RuntimeException("Policy not found")));
+        req.setUser(currentUser);
+        req.setType(dto.getEndorsementType());
+        req.setStatus(EndorsementStatus.PENDING);
+        req.setRequestedAt(LocalDateTime.now());
+        req.setRequestedBy(currentUser.getName());
+        req.setPayload(objectMapper.writeValueAsString(dto));
+        requestRepo.save(req);
+    }
+
+    @Transactional
+    public void approveEndorsement(Long requestId, String adminUsername) throws Exception {
+        EndorsementRequest req = requestRepo.findById(requestId)
+                .orElseThrow(() -> new RuntimeException("Request not found"));
+
+        Policy policy = req.getPolicy();
+
+        String oldDataJson = objectMapper.writeValueAsString(policy);
+
+        EndorsementRequestDTO mainDto = objectMapper.readValue(req.getPayload(), EndorsementRequestDTO.class);
+
+        switch (req.getType()) {
+            case PERSONAL_INFO_CHANGE -> mainDto.toUserDTO().mapToEntity(policy.getUser());
+            case MOTOR_DETAIL_CHANGE -> mainDto.toMotorDTO().mapToEntity(policy.getMotor());
+            case MEDICAL_DETAIL_CHANGE -> mainDto.toMedicalDTO().mapToEntity(policy.getMedical());
+            case TRAVEL_DETAIL_CHANGE -> mainDto.toTravelDTO().mapToEntity(policy.getTravel());
+            case PROPERTY_DETAIL_CHANGE -> mainDto.toPropertyDTO().mapToEntity(policy.getProperty());
+            case POLICY_DETAIL_CHANGE -> mainDto.toPolicyDTO().mapToEntity(policy);
+        }
+
+        PolicyHistory history = new PolicyHistory();
+        history.setPolicy(policy);
+        history.setAction("ENDORSEMENT_APPROVED (" + req.getType() + ")");
+        history.setOldValue(oldDataJson);
+        history.setNewValue(req.getPayload());
+        history.setTimestamp(LocalDateTime.now());
+        history.setModifiedBy(adminUsername);
+        historyRepo.save(history);
+
+        req.setStatus(EndorsementStatus.APPROVED);
+        req.setApprovedBy(adminUsername);
+        req.setActionedAt(LocalDateTime.now());
+
+
+        policyRepo.save(policy);
+        requestRepo.save(req);
+    }
+
+    @Transactional
+    public void rejectEndorsement(Long requestId, String adminUsername, String remarks) {
+        EndorsementRequest req = requestRepo.findById(requestId)
+                .orElseThrow(() -> new RuntimeException("Request not found"));
+
+        req.setStatus(EndorsementStatus.REJECTED);
+        req.setApprovedBy(adminUsername);
+        req.setAdminRemarks(remarks);
+        req.setActionedAt(LocalDateTime.now());
+        requestRepo.save(req);
+    }
+}
